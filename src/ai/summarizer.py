@@ -142,12 +142,28 @@ class Summarizer:
             return ("（内容为空）", "")
 
         errors = []
+        retry_delays = iter((15, 30, 60, 90, 120))
         for provider in self.providers:
             client = self._clients[provider["name"]]
             for model in provider["models"]:
                 model_id = f"{provider['name']}/{model}"
                 try:
-                    result = self._call_llm(client, model, title, content)
+                    # Allow bursts on ModelScope to subside after SDK retries.
+                    # Keep a per-lecture budget even if several models return 429.
+                    while True:
+                        try:
+                            result = self._call_llm(client, model, title, content)
+                            break
+                        except Exception as exc:
+                            if (provider["name"] != "modelscope"
+                                    or getattr(exc, "status_code", None) != 429
+                                    or "too many requests" not in str(exc).lower()):
+                                raise
+                            delay = next(retry_delays, None)
+                            if delay is None:
+                                raise
+                            print(f"[Summarizer] {model_id} rate limited, retrying in {delay}s")
+                            time.sleep(delay)
                     return (result, model_id)
                 except Exception as e:
                     print(f"[Summarizer] {model_id} failed: "
